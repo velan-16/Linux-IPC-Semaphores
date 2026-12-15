@@ -1,12 +1,13 @@
 # Linux-IPC-Semaphores
 Ex05-Linux IPC-Semaphores
 
+
 # AIM:
 To Write a C program that implements a producer-consumer system with two processes using Semaphores.
 
 # DESIGN STEPS:
 
-### Step 1:
+### Step 1: 
 
 Navigate to any Linux environment installed on the system or installed inside a virtual environment like virtual box/vmware or online linux JSLinux (https://bellard.org/jslinux/vm.html?url=alpine-x86.cfg&mem=192) or docker.
 
@@ -21,114 +22,86 @@ Execute the C Program for the desired output.
 # PROGRAM:
 
 ## Write a C program that implements a producer-consumer system with two processes using Semaphores.
+```py
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <unistd.h>
+ #include <sys/types.h>
+ #include <sys/ipc.h>
+ #include <sys/sem.h>
+ #include <sys/shm.h>
+ #include <sys/wait.h>
 
-```
-// C program that implements a producer-consumer system with two processes using Semaphores.
-/*
- * sem.c - Producer-Consumer using Semaphores
- */
-#include <stdio.h>      
-#include <stdlib.h>     
-#include <unistd.h>     
-#include <sys/types.h>  
-#include <sys/ipc.h>    
-#include <sys/sem.h>    
-#include <sys/wait.h>   
-#include <time.h>      
+#define BUFFER_SIZE 3
 
-#define NUM_LOOPS 10  // Number of producer-consumer cycles
-
-// Define union semun if not already available
 union semun {
-    int val;               
-    struct semid_ds *buf;  
-    unsigned short int *array; 
-    struct seminfo *__buf;
+    int val;
 };
 
-// Function to wait (P operation) on semaphore
-void wait_semaphore(int sem_set_id) {
-    struct sembuf sem_op;
-    sem_op.sem_num = 0;
-    sem_op.sem_op = -1;  // Decrease semaphore value (Wait)
-    sem_op.sem_flg = 0;
-    semop(sem_set_id, &sem_op, 1);
+struct shared {
+    int buffer[BUFFER_SIZE];
+    int in, out;
+};
+
+void sem_wait(int semid, int num) {
+    struct sembuf sb = {num, -1, 0};
+    semop(semid, &sb, 1);
 }
 
-// Function to signal (V operation) on semaphore
-void signal_semaphore(int sem_set_id) {
-    struct sembuf sem_op;
-    sem_op.sem_num = 0;
-    sem_op.sem_op = 1;  // Increase semaphore value (Signal)
-    sem_op.sem_flg = 0;
-    semop(sem_set_id, &sem_op, 1);
+void sem_signal(int semid, int num) {
+    struct sembuf sb = {num, 1, 0};
+    semop(semid, &sb, 1);
 }
 
 int main() {
-    int sem_set_id;
-    union semun sem_val;
-    int child_pid;
-
-    // Create a semaphore set with one semaphore
-    sem_set_id = semget(IPC_PRIVATE, 1, 0600);
-    if (sem_set_id == -1) {
-        perror("semget");
-        exit(1);
-    }
-
-    printf("semaphore set created, semaphore set id '%d'.\n", sem_set_id);
-
-    // Initialize semaphore to 0 (Consumer must wait for Producer)
-    sem_val.val = 0;
-    if (semctl(sem_set_id, 0, SETVAL, sem_val) == -1) {
-        perror("semctl");
-        exit(1);
-    }
-
-    // Fork a child process
-    child_pid = fork();
-
-    if (child_pid < 0) {
-        perror("fork");
-        exit(1);
-    }
-
-    if (child_pid == 0) {  
-        // CHILD PROCESS: Consumer
-        for (int i = 0; i < NUM_LOOPS; i++) {
-            wait_semaphore(sem_set_id);  // Wait for producer
-            printf("consumer: '%d'\n", i);
-            fflush(stdout);
+    int shmid = shmget(IPC_PRIVATE, sizeof(struct shared), 0666|IPC_CREAT);
+    struct shared *s = (struct shared*)shmat(shmid, NULL, 0);
+    s->in = 0; 
+    s->out = 0;
+    
+    int semid = semget(IPC_PRIVATE, 3, 0666|IPC_CREAT);
+    union semun su;
+    su.val = 1; semctl(semid, 0, SETVAL, su); // mutex
+    su.val = BUFFER_SIZE; semctl(semid, 1, SETVAL, su); // empty
+    su.val = 0; semctl(semid, 2, SETVAL, su); // full
+    
+    if(fork() == 0) {
+        // Consumer
+        for(int i=0; i<5; i++) {
+            sem_wait(semid, 2);
+            sem_wait(semid, 0);
+            printf("Consumed: %d\n", s->buffer[s->out]);
+            s->out = (s->out+1)%BUFFER_SIZE;
+            sem_signal(semid, 0);
+            sem_signal(semid, 1);
+            sleep(1);
         }
+        shmdt(s);
         exit(0);
-    } else {  
-        // PARENT PROCESS: Producer
-        for (int i = 0; i < NUM_LOOPS; i++) {
-            printf("producer: '%d'\n", i);
-            fflush(stdout);
-            signal_semaphore(sem_set_id);  // Signal consumer
-            usleep(500000); // Sleep to allow consumer to process
+    } else {
+        // Producer
+        for(int i=1; i<=5; i++) {
+            sem_wait(semid, 1);
+            sem_wait(semid, 0);
+            s->buffer[s->in] = i;
+            printf("Produced: %d\n", i);
+            s->in = (s->in+1)%BUFFER_SIZE;
+            sem_signal(semid, 0);
+            sem_signal(semid, 2);
+            sleep(1);
         }
-
-        // Wait for child to finish
         wait(NULL);
-
-        // Remove the semaphore set
-        semctl(sem_set_id, 0, IPC_RMID, sem_val);
-        printf("Semaphore removed.\n");
+        shmdt(s);
+        shmctl(shmid, IPC_RMID, NULL);
+        semctl(semid, 0, IPC_RMID);
     }
-
     return 0;
 }
+
 ```
-
-
 ## OUTPUT
 
-![Alt text](img/1.png)
-
-
-
+<img width="1630" height="965" alt="76d70e0f-b13c-4c6b-998f-fda59201f238" src="https://github.com/user-attachments/assets/5c8857d2-17bf-4f53-b572-db472d843f96" />
 
 # RESULT:
 The program is executed successfully.
